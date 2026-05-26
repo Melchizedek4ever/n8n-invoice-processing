@@ -1,0 +1,105 @@
+{
+  "name": "🚨 Invoice Processing — Error Handler",
+  "nodes": [
+    {
+      "id": "e1000000-0000-0000-0000-000000000001",
+      "name": "🔴 Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [240, 300],
+      "parameters": {}
+    },
+
+    {
+      "id": "e1000000-0000-0000-0000-000000000002",
+      "name": "⚙️ Code — Format Error Details",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [500, 300],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const err = $json;\nconst execution = err.execution || {};\nconst workflow = err.workflow || {};\nconst errorNode = (execution.lastNodeExecuted) || 'Unknown Node';\nconst errorMessage = (err.execution?.error?.message) || 'Unknown error';\nconst errorStack = (err.execution?.error?.stack) || '';\n\n// Try to extract original invoice context if available\nconst firstNodeData = (execution.data?.resultData?.runData) || {};\nconst inputKeys = Object.keys(firstNodeData);\nlet originalSubject = '—';\nlet originalFrom = '—';\n\ntry {\n  // Try to get email subject from any Gmail trigger data in the run\n  for (const key of inputKeys) {\n    const runData = firstNodeData[key]?.[0]?.data?.main?.[0]?.[0]?.json;\n    if (runData && runData.subject) {\n      originalSubject = runData.subject;\n      originalFrom = runData.from || '—';\n      break;\n    }\n  }\n} catch (e) {}\n\nreturn [{\n  json: {\n    _error_timestamp: new Date().toISOString(),\n    _workflow_name: workflow.name || 'AI Invoice Processing',\n    _workflow_id: workflow.id || '—',\n    _execution_id: err.executionId || '—',\n    _node_name: errorNode,\n    _error_message: errorMessage,\n    _error_stack: errorStack.substring(0, 500),\n    _original_email_subject: originalSubject,\n    _original_email_from: originalFrom\n  }\n}];"
+      }
+    },
+
+    {
+      "id": "e1000000-0000-0000-0000-000000000003",
+      "name": "📋 Sheets — Log Error",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [760, 300],
+      "parameters": {
+        "operation": "append",
+        "documentId": { "__rl": true, "mode": "id", "value": "SPREADSHEET_ID_PLACEHOLDER" },
+        "sheetName": { "__rl": true, "mode": "name", "value": "Errors" },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "timestamp": "={{ $json._error_timestamp }}",
+            "workflow_name": "={{ $json._workflow_name }}",
+            "workflow_id": "={{ $json._workflow_id }}",
+            "execution_id": "={{ $json._execution_id }}",
+            "node_name": "={{ $json._node_name }}",
+            "error_message": "={{ $json._error_message }}",
+            "error_stack": "={{ $json._error_stack }}",
+            "original_email_subject": "={{ $json._original_email_subject }}",
+            "original_email_from": "={{ $json._original_email_from }}"
+          },
+          "schema": []
+        },
+        "options": {}
+      }
+    },
+
+    {
+      "id": "e1000000-0000-0000-0000-000000000004",
+      "name": "🚨 Gmail — Send Error Alert",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [1020, 300],
+      "parameters": {
+        "sendTo": "ezrakewa3@gmail.com",
+        "subject": "={{ '🚨 n8n Error — ' + $json._workflow_name + ' — ' + $json._node_name }}",
+        "message": "={{ '<div style=\"font-family:Arial,sans-serif;max-width:600px;padding:20px;\">' + '<div style=\"background:#c62828;padding:16px;border-radius:8px 8px 0 0;color:white;\">' + '<h2 style=\"margin:0;\">🚨 Workflow Error Alert</h2>' + '</div>' + '<div style=\"background:#fff;border:1px solid #e0e0e0;border-radius:0 0 8px 8px;padding:20px;\">' + '<table width=\"100%\" style=\"font-size:14px;\">' + '<tr style=\"background:#fef9f9;\"><td style=\"padding:8px;color:#666;width:35%;\"><strong>Workflow</strong></td><td style=\"padding:8px;\">' + $json._workflow_name + '</td></tr>' + '<tr><td style=\"padding:8px;color:#666;\"><strong>Failed Node</strong></td><td style=\"padding:8px;color:#c62828;font-weight:bold;\">' + $json._node_name + '</td></tr>' + '<tr style=\"background:#fef9f9;\"><td style=\"padding:8px;color:#666;\"><strong>Error</strong></td><td style=\"padding:8px;\">' + $json._error_message + '</td></tr>' + '<tr><td style=\"padding:8px;color:#666;\"><strong>Execution ID</strong></td><td style=\"padding:8px;font-family:monospace;font-size:12px;\">' + $json._execution_id + '</td></tr>' + '<tr style=\"background:#fef9f9;\"><td style=\"padding:8px;color:#666;\"><strong>Email Subject</strong></td><td style=\"padding:8px;\">' + $json._original_email_subject + '</td></tr>' + '<tr><td style=\"padding:8px;color:#666;\"><strong>Email From</strong></td><td style=\"padding:8px;\">' + $json._original_email_from + '</td></tr>' + '<tr style=\"background:#fef9f9;\"><td style=\"padding:8px;color:#666;\"><strong>Time</strong></td><td style=\"padding:8px;\">' + $json._error_timestamp + '</td></tr>' + '</table>' + '</div></div>' }}",
+        "emailType": "html",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "credentials": {
+        "gmailOAuth2": { "id": "kyFsafcTeiRoFkw0", "name": "Gmail account" }
+      }
+    },
+
+    {
+      "id": "f1000000-0000-0000-0000-000000000001",
+      "name": "Sticky Note — Error Handler",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [120, 120],
+      "parameters": {
+        "content": "## 🚨 ERROR HANDLER WORKFLOW\n\nThis workflow is called when **any node** in the main Invoice Processing workflow fails.\n\n**Steps:**\n1. Receives error details from n8n error trigger\n2. Logs error to Google Sheets → **Errors** tab\n3. Sends alert email with node name, error message, and email context\n\n**Setup**: Set this workflow ID as the `errorWorkflow` in the main workflow settings.",
+        "height": 200,
+        "width": 400,
+        "color": 1
+      }
+    }
+  ],
+
+  "connections": {
+    "🔴 Error Trigger": {
+      "main": [[{ "node": "⚙️ Code — Format Error Details", "type": "main", "index": 0 }]]
+    },
+    "⚙️ Code — Format Error Details": {
+      "main": [[{ "node": "📋 Sheets — Log Error", "type": "main", "index": 0 }]]
+    },
+    "📋 Sheets — Log Error": {
+      "main": [[{ "node": "🚨 Gmail — Send Error Alert", "type": "main", "index": 0 }]]
+    }
+  },
+
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true
+  }
+}

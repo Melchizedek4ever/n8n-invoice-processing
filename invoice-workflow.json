@@ -1,0 +1,614 @@
+{
+  "name": "🧾 AI Invoice Processing — Claude + Gmail + Sheets",
+  "nodes": [
+    {
+      "id": "a1000000-0000-0000-0000-000000000001",
+      "name": "📧 Gmail — Watch for Invoice Emails",
+      "type": "n8n-nodes-base.gmailTrigger",
+      "typeVersion": 2,
+      "position": [240, 320],
+      "parameters": {
+        "pollTimes": {
+          "item": [{ "mode": "everyMinutes", "value": 5 }]
+        },
+        "filters": {
+          "q": "(invoice OR bill OR INV-) has:attachment"
+        },
+        "downloadAttachments": true,
+        "options": {}
+      },
+      "credentials": {
+        "gmailOAuth2": { "id": "kyFsafcTeiRoFkw0", "name": "Gmail account" }
+      }
+    },
+
+    {
+      "id": "a1000000-0000-0000-0000-000000000002",
+      "name": "🔎 IF — Valid PDF or Image Attachment?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [500, 320],
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "loose" },
+          "conditions": [
+            {
+              "id": "cond-attach-check",
+              "leftValue": "={{ Object.keys($binary || {}).filter(k => { const mt = ($binary[k].mimeType || '').toLowerCase(); return mt === 'application/pdf' || mt.startsWith('image/'); }).length > 0 }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "true", "name": "filter.operator.true" }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+
+    {
+      "id": "a1000000-0000-0000-0000-000000000003",
+      "name": "📋 Sheets — Log Skipped Email",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [760, 560],
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": { "__rl": true, "mode": "id", "value": "SPREADSHEET_ID_PLACEHOLDER" },
+        "sheetName": { "__rl": true, "mode": "name", "value": "Invoice Log" },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "timestamp": "={{ new Date().toISOString() }}",
+            "gmail_message_id": "={{ $json.id }}",
+            "vendor_name": "={{ ($json.from || '').split('<')[0].trim() || 'Unknown Sender' }}",
+            "status": "skipped — no valid PDF/image attachment",
+            "processed_by": "n8n-claude-auto"
+          },
+          "matchingColumns": ["gmail_message_id"],
+          "schema": []
+        },
+        "options": {}
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": { "id": "GOOGLE_SHEETS_CRED_PLACEHOLDER", "name": "Google Sheets account" }
+      }
+    },
+
+    {
+      "id": "a1000000-0000-0000-0000-000000000004",
+      "name": "📎 Code — Extract First Valid Attachment",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [760, 320],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Identify the first PDF or image attachment from the email\nconst binaryData = $binary || {};\nconst validKeys = Object.keys(binaryData).filter(k => {\n  const mime = (binaryData[k].mimeType || '').toLowerCase();\n  return mime === 'application/pdf' || mime.startsWith('image/');\n});\n\nif (validKeys.length === 0) {\n  throw new Error('No valid PDF or image attachment found in this email');\n}\n\nconst firstKey = validKeys[0];\nconst attachment = binaryData[firstKey];\n\nreturn [{\n  json: {\n    ...$json,\n    _attachment_key: firstKey,\n    _attachment_mime: attachment.mimeType || 'application/octet-stream',\n    _attachment_filename: attachment.fileName || 'invoice',\n    _is_pdf: (attachment.mimeType || '').toLowerCase() === 'application/pdf',\n    _is_image: (attachment.mimeType || '').toLowerCase().startsWith('image/'),\n    _email_id: $json.id,\n    _email_subject: $json.subject || '(no subject)',\n    _email_from: $json.from || ''\n  },\n  binary: binaryData\n}];"
+      }
+    },
+
+    {
+      "id": "a1000000-0000-0000-0000-000000000005",
+      "name": "📂 Switch — PDF or Image File?",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [1020, 320],
+      "parameters": {
+        "mode": "rules",
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "loose" },
+                "conditions": [
+                  {
+                    "id": "rule-pdf",
+                    "leftValue": "={{ $json._is_pdf }}",
+                    "rightValue": true,
+                    "operator": { "type": "boolean", "operation": "true", "name": "filter.operator.true" }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "PDF"
+            },
+            {
+              "conditions": {
+                "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "loose" },
+                "conditions": [
+                  {
+                    "id": "rule-image",
+                    "leftValue": "={{ $json._is_image }}",
+                    "rightValue": true,
+                    "operator": { "type": "boolean", "operation": "true", "name": "filter.operator.true" }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Image"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+
+    {
+      "id": "a1000000-0000-0000-0000-000000000006",
+      "name": "📄 Extract Text from PDF",
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1,
+      "position": [1280, 160],
+      "parameters": {
+        "operation": "pdf",
+        "binaryPropertyName": "={{ $json._attachment_key }}"
+      }
+    },
+
+    {
+      "id": "a1000000-0000-0000-0000-000000000007",
+      "name": "📝 Code — Build Claude Text Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1540, 160],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const extractedText = $json.text || $json.data || '';\n\nconst systemPrompt = `You are an invoice data extraction specialist. Extract ALL of the following fields from the invoice text. Return ONLY a valid JSON object — no markdown fences, no explanation, no extra text.\n\nFields to extract:\n- invoice_number (string)\n- vendor_name (string)\n- vendor_email (string)\n- issue_date (ISO 8601: YYYY-MM-DD)\n- due_date (ISO 8601: YYYY-MM-DD)\n- currency (ISO 4217 code: USD, NGN, GBP, EUR, etc.)\n- subtotal (number)\n- tax_amount (number)\n- total_amount (number)\n- line_items (array of objects: [{description, quantity, unit_price, total}])\n- payment_terms (string)\n- po_number (string)\n- confidence_score (number 0.0-1.0 reflecting extraction certainty)\n\nIf a field cannot be found, use null. Never invent data.`;\n\nreturn [{\n  json: {\n    ...$json,\n    _claude_request: {\n      model: 'claude-sonnet-4-6',\n      max_tokens: 4096,\n      temperature: 0,\n      system: systemPrompt,\n      messages: [{\n        role: 'user',\n        content: `Extract invoice data from the following document text:\\n\\n${extractedText || '(PDF text extraction returned empty — possible scanned document)'}`\n      }]\n    },\n    _extraction_type: 'text'\n  }\n}];"
+      }
+    },
+
+    {
+      "id": "a1000000-0000-0000-0000-000000000008",
+      "name": "🖼️ Code — Build Claude Vision Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1280, 480],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const attachKey = $json._attachment_key;\nconst attachment = ($binary || {})[attachKey];\nif (!attachment) throw new Error(`Binary attachment not found for key: ${attachKey}`);\n\nconst base64Data = attachment.data;\nconst mimeType = attachment.mimeType || 'image/jpeg';\n\nconst systemPrompt = `You are an invoice data extraction specialist. Extract ALL of the following fields from the invoice image. Return ONLY a valid JSON object — no markdown fences, no explanation, no extra text.\n\nFields to extract:\n- invoice_number (string)\n- vendor_name (string)\n- vendor_email (string)\n- issue_date (ISO 8601: YYYY-MM-DD)\n- due_date (ISO 8601: YYYY-MM-DD)\n- currency (ISO 4217 code: USD, NGN, GBP, EUR, etc.)\n- subtotal (number)\n- tax_amount (number)\n- total_amount (number)\n- line_items (array of objects: [{description, quantity, unit_price, total}])\n- payment_terms (string)\n- po_number (string)\n- confidence_score (number 0.0-1.0 reflecting extraction certainty)\n\nIf a field cannot be found, use null. Never invent data.`;\n\nreturn [{\n  json: {\n    ...$json,\n    _claude_request: {\n      model: 'claude-sonnet-4-6',\n      max_tokens: 4096,\n      temperature: 0,\n      system: systemPrompt,\n      messages: [{\n        role: 'user',\n        content: [\n          {\n            type: 'image',\n            source: {\n              type: 'base64',\n              media_type: mimeType,\n              data: base64Data\n            }\n          },\n          {\n            type: 'text',\n            text: 'Extract all invoice data from this image. Return ONLY a valid JSON object.'\n          }\n        ]\n      }]\n    },\n    _extraction_type: 'vision'\n  },\n  binary: {}\n}];"
+      }
+    },
+
+    {
+      "id": "a1000000-0000-0000-0000-000000000009",
+      "name": "🤖 Claude API — Extract Invoice Data",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1800, 320],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "anthropic-version", "value": "2023-06-01" },
+            { "name": "content-type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "string",
+        "body": "={{ JSON.stringify($json._claude_request) }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": { "id": "2xF2mDRSYv7KnEW2", "name": "Header Auth account" }
+      }
+    },
+
+    {
+      "id": "a1000000-0000-0000-0000-000000000010",
+      "name": "⚙️ Code — Parse Claude Response & Calculate Flags",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2060, 320],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// ─── Parse Claude's response ────────────────────────────────────────────────\nlet invoiceData = {};\nlet parseError = null;\n\ntry {\n  const content = $json.content;\n  let rawText = '';\n  if (Array.isArray(content)) {\n    rawText = content.find(c => c.type === 'text')?.text || '';\n  } else if (typeof content === 'string') {\n    rawText = content;\n  }\n  // Strip markdown code blocks if Claude mistakenly wraps in them\n  rawText = rawText.replace(/^```[\\w]*\\n?/m, '').replace(/\\n?```$/m, '').trim();\n  invoiceData = JSON.parse(rawText);\n} catch (e) {\n  parseError = `JSON parse failed: ${e.message}`;\n  invoiceData = {};\n}\n\n// ─── Calculate derived flags ─────────────────────────────────────────────────\nconst totalAmount = parseFloat(invoiceData.total_amount) || 0;\nconst confidenceScore = parseFloat(invoiceData.confidence_score) || 0;\nconst today = new Date().toISOString().split('T')[0];\nconst dueDate = invoiceData.due_date || null;\n\nconst isHighValue = totalAmount > 500;\nconst isOverdue = dueDate ? (dueDate < today) : false;\nconst needsReview = (\n  confidenceScore < 0.85 ||\n  isHighValue ||\n  !invoiceData.invoice_number ||\n  !!parseError\n);\n\n// ─── Determine review reason ─────────────────────────────────────────────────\nconst reviewReasons = [];\nif (confidenceScore < 0.85) reviewReasons.push(`Low confidence (${(confidenceScore * 100).toFixed(0)}%)`);\nif (isHighValue) reviewReasons.push(`High value (${totalAmount} ${invoiceData.currency || 'USD'} > $500)`);\nif (!invoiceData.invoice_number) reviewReasons.push('Missing invoice number');\nif (parseError) reviewReasons.push(`Parse error: ${parseError}`);\n\nreturn [{\n  json: {\n    // Email metadata\n    _email_id: $json._email_id,\n    _email_subject: $json._email_subject,\n    _email_from: $json._email_from,\n    _attachment_filename: $json._attachment_filename,\n    _extraction_type: $json._extraction_type,\n    // Extracted invoice fields\n    invoice_number: invoiceData.invoice_number || null,\n    vendor_name: invoiceData.vendor_name || null,\n    vendor_email: invoiceData.vendor_email || null,\n    issue_date: invoiceData.issue_date || null,\n    due_date: invoiceData.due_date || null,\n    currency: invoiceData.currency || 'USD',\n    subtotal: invoiceData.subtotal || null,\n    tax_amount: invoiceData.tax_amount || null,\n    total_amount: totalAmount || null,\n    line_items: JSON.stringify(invoiceData.line_items || []),\n    payment_terms: invoiceData.payment_terms || null,\n    po_number: invoiceData.po_number || null,\n    confidence_score: confidenceScore,\n    // Calculated flags\n    is_high_value: isHighValue,\n    is_overdue: isOverdue,\n    needs_review: needsReview,\n    review_reason: reviewReasons.join('; ') || null,\n    // Status\n    status: 'pending',\n    gmail_message_id: $json._email_id,\n    processed_by: 'n8n-claude-auto',\n    processed_at: new Date().toISOString()\n  }\n}];"
+      }
+    },
+
+    {
+      "id": "a1000000-0000-0000-0000-000000000011",
+      "name": "📊 Sheets — Append Invoice to Log",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [2320, 320],
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": { "__rl": true, "mode": "id", "value": "SPREADSHEET_ID_PLACEHOLDER" },
+        "sheetName": { "__rl": true, "mode": "name", "value": "Invoice Log" },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "timestamp": "={{ $json.processed_at }}",
+            "invoice_number": "={{ $json.invoice_number }}",
+            "vendor_name": "={{ $json.vendor_name }}",
+            "vendor_email": "={{ $json.vendor_email }}",
+            "issue_date": "={{ $json.issue_date }}",
+            "due_date": "={{ $json.due_date }}",
+            "total_amount": "={{ $json.total_amount }}",
+            "currency": "={{ $json.currency }}",
+            "confidence_score": "={{ $json.confidence_score }}",
+            "needs_review": "={{ $json.needs_review }}",
+            "review_reason": "={{ $json.review_reason }}",
+            "is_high_value": "={{ $json.is_high_value }}",
+            "is_overdue": "={{ $json.is_overdue }}",
+            "status": "={{ $json.status }}",
+            "gmail_message_id": "={{ $json.gmail_message_id }}",
+            "processed_by": "={{ $json.processed_by }}"
+          },
+          "matchingColumns": ["gmail_message_id"],
+          "schema": []
+        },
+        "options": {}
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": { "id": "GOOGLE_SHEETS_CRED_PLACEHOLDER", "name": "Google Sheets account" }
+      }
+    },
+
+    {
+      "id": "a1000000-0000-0000-0000-000000000012",
+      "name": "🔀 Switch — Needs Human Review?",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [2580, 320],
+      "parameters": {
+        "mode": "rules",
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "loose" },
+                "conditions": [
+                  {
+                    "id": "rule-needs-review",
+                    "leftValue": "={{ $json.needs_review }}",
+                    "rightValue": true,
+                    "operator": { "type": "boolean", "operation": "true", "name": "filter.operator.true" }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Needs Review"
+            },
+            {
+              "conditions": {
+                "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "loose" },
+                "conditions": [
+                  {
+                    "id": "rule-auto-approve",
+                    "leftValue": "={{ $json.needs_review }}",
+                    "rightValue": false,
+                    "operator": { "type": "boolean", "operation": "false", "name": "filter.operator.false" }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Auto Approve"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+
+    {
+      "id": "a1000000-0000-0000-0000-000000000013",
+      "name": "📧 Code — Prepare Approval Email Content",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2840, 160],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Build the approval and rejection URLs using the Wait node's resume webhook URL\nconst baseUrl = $resumeWebhookUrl;\nconst approveUrl = `${baseUrl}?action=approve&invoice_number=${encodeURIComponent($json.invoice_number || 'unknown')}`;\nconst rejectUrl = `${baseUrl}?action=reject&invoice_number=${encodeURIComponent($json.invoice_number || 'unknown')}`;\n\nconst lineItemsArr = JSON.parse($json.line_items || '[]');\nconst lineItemsHtml = lineItemsArr.length > 0\n  ? lineItemsArr.map(item => `<tr><td style=\"padding:6px 10px;border:1px solid #e0e0e0;\">${item.description || ''}</td><td style=\"padding:6px 10px;border:1px solid #e0e0e0;text-align:center;\">${item.quantity || ''}</td><td style=\"padding:6px 10px;border:1px solid #e0e0e0;text-align:right;\">${item.unit_price || ''}</td><td style=\"padding:6px 10px;border:1px solid #e0e0e0;text-align:right;font-weight:bold;\">${item.total || ''}</td></tr>`).join('')\n  : '<tr><td colspan=\"4\" style=\"padding:8px;text-align:center;color:#999;\">No line items extracted</td></tr>';\n\nconst reviewReasonsHtml = $json.review_reason\n  ? `<div style=\"background:#fff3cd;border-left:4px solid #ffc107;padding:10px 14px;border-radius:4px;margin-bottom:16px;\"><strong>⚠️ Review required because:</strong> ${$json.review_reason}</div>`\n  : '';\n\nconst htmlBody = `<!DOCTYPE html>\n<html>\n<head><meta charset=\"UTF-8\"></head>\n<body style=\"font-family:Arial,sans-serif;max-width:700px;margin:0 auto;padding:20px;background:#f5f5f5;\">\n\n  <div style=\"background:#fff;border-radius:8px;overflow:hidden;box-shadow:0 2px 8px rgba(0,0,0,0.1);\">\n    \n    <!-- Header -->\n    <div style=\"background:linear-gradient(135deg,#e65100,#bf360c);padding:24px;color:white;\">\n      <h1 style=\"margin:0;font-size:20px;\">⚠️ Invoice Review Required</h1>\n      <p style=\"margin:6px 0 0;opacity:0.9;font-size:14px;\">Please review and approve or reject this invoice</p>\n    </div>\n\n    <div style=\"padding:24px;\">\n      ${reviewReasonsHtml}\n\n      <!-- Invoice Details -->\n      <h2 style=\"color:#333;font-size:16px;border-bottom:2px solid #e0e0e0;padding-bottom:8px;\">📄 Invoice Details</h2>\n      <table width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" style=\"font-size:14px;\">\n        <tr style=\"background:#f9f9f9;\"><td style=\"padding:8px 12px;color:#666;width:40%;\">Invoice Number</td><td style=\"padding:8px 12px;font-weight:bold;\">${$json.invoice_number || 'Not detected'}</td></tr>\n        <tr><td style=\"padding:8px 12px;color:#666;\">Vendor</td><td style=\"padding:8px 12px;font-weight:bold;\">${$json.vendor_name || 'Unknown'}</td></tr>\n        <tr style=\"background:#f9f9f9;\"><td style=\"padding:8px 12px;color:#666;\">Vendor Email</td><td style=\"padding:8px 12px;\">${$json.vendor_email || '—'}</td></tr>\n        <tr><td style=\"padding:8px 12px;color:#666;\">Issue Date</td><td style=\"padding:8px 12px;\">${$json.issue_date || '—'}</td></tr>\n        <tr style=\"background:#f9f9f9;\"><td style=\"padding:8px 12px;color:#666;\">Due Date</td><td style=\"padding:8px 12px;color:${$json.is_overdue ? '#c62828' : '#333'};font-weight:bold;\">${$json.due_date || '—'}${$json.is_overdue ? ' ⚠️ OVERDUE' : ''}</td></tr>\n        <tr><td style=\"padding:8px 12px;color:#666;\">Subtotal</td><td style=\"padding:8px 12px;\">${$json.subtotal || '—'} ${$json.currency}</td></tr>\n        <tr style=\"background:#f9f9f9;\"><td style=\"padding:8px 12px;color:#666;\">Tax</td><td style=\"padding:8px 12px;\">${$json.tax_amount || '—'} ${$json.currency}</td></tr>\n        <tr style=\"background:#e8f5e9;\"><td style=\"padding:8px 12px;color:#2e7d32;font-weight:bold;\">TOTAL</td><td style=\"padding:8px 12px;font-size:18px;font-weight:bold;color:#2e7d32;\">${$json.total_amount} ${$json.currency}</td></tr>\n        <tr><td style=\"padding:8px 12px;color:#666;\">Payment Terms</td><td style=\"padding:8px 12px;\">${$json.payment_terms || '—'}</td></tr>\n        <tr style=\"background:#f9f9f9;\"><td style=\"padding:8px 12px;color:#666;\">PO Number</td><td style=\"padding:8px 12px;\">${$json.po_number || '—'}</td></tr>\n        <tr><td style=\"padding:8px 12px;color:#666;\">AI Confidence</td><td style=\"padding:8px 12px;\">${(parseFloat($json.confidence_score) * 100).toFixed(0)}%</td></tr>\n      </table>\n\n      <!-- Line Items -->\n      <h2 style=\"color:#333;font-size:16px;border-bottom:2px solid #e0e0e0;padding-bottom:8px;margin-top:20px;\">📋 Line Items</h2>\n      <table width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" style=\"font-size:13px;border-collapse:collapse;\">\n        <tr style=\"background:#1565c0;color:white;\">\n          <th style=\"padding:8px 10px;text-align:left;\">Description</th>\n          <th style=\"padding:8px 10px;text-align:center;\">Qty</th>\n          <th style=\"padding:8px 10px;text-align:right;\">Unit Price</th>\n          <th style=\"padding:8px 10px;text-align:right;\">Total</th>\n        </tr>\n        ${lineItemsHtml}\n      </table>\n\n      <!-- Action Buttons -->\n      <div style=\"margin-top:28px;text-align:center;\">\n        <a href=\"${approveUrl}\" style=\"display:inline-block;background:#2e7d32;color:white;text-decoration:none;padding:14px 32px;border-radius:6px;font-size:16px;font-weight:bold;margin:0 8px;\">✅ APPROVE</a>\n        <a href=\"${rejectUrl}\" style=\"display:inline-block;background:#c62828;color:white;text-decoration:none;padding:14px 32px;border-radius:6px;font-size:16px;font-weight:bold;margin:0 8px;\">❌ REJECT</a>\n      </div>\n      <p style=\"text-align:center;color:#999;font-size:12px;margin-top:16px;\">This request will expire in 48 hours. After that the invoice will be marked as approval_timeout.</p>\n    </div>\n\n    <!-- Footer -->\n    <div style=\"background:#f5f5f5;padding:14px 24px;text-align:center;font-size:12px;color:#999;border-top:1px solid #e0e0e0;\">\n      ⚡ Automated by n8n + Claude AI &nbsp;•&nbsp; Source: ${$json._email_from}\n    </div>\n  </div>\n\n</body></html>`;\n\nreturn [{\n  json: {\n    ...$json,\n    _approval_subject: `⚠️ Invoice Review Required — ${$json.vendor_name || 'Unknown Vendor'} ${$json.total_amount} ${$json.currency}`,\n    _approval_html: htmlBody,\n    _approve_url: approveUrl,\n    _reject_url: rejectUrl\n  }\n}];"
+      }
+    },
+
+    {
+      "id": "a1000000-0000-0000-0000-000000000014",
+      "name": "⚠️ Gmail — Send Approval Request",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [3100, 160],
+      "parameters": {
+        "sendTo": "ezrakewa3@gmail.com",
+        "subject": "={{ $json._approval_subject }}",
+        "message": "={{ $json._approval_html }}",
+        "emailType": "html",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "credentials": {
+        "gmailOAuth2": { "id": "kyFsafcTeiRoFkw0", "name": "Gmail account" }
+      }
+    },
+
+    {
+      "id": "a1000000-0000-0000-0000-000000000015",
+      "name": "⏳ Wait — 48h for Approval Response",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [3360, 160],
+      "parameters": {
+        "resume": "webhook",
+        "amount": 48,
+        "unit": "hours",
+        "options": {}
+      },
+      "webhookId": "invoice-approval-wait"
+    },
+
+    {
+      "id": "a1000000-0000-0000-0000-000000000016",
+      "name": "✅ Code — Handle Approval Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [3620, 80],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Called when approver clicks Approve or Reject button\nconst action = ($json.query?.action || $json.body?.action || '').toLowerCase();\nconst isApproved = action === 'approve';\nconst isRejected = action === 'reject';\n\nreturn [{\n  json: {\n    ...$json,\n    status: isApproved ? 'approved' : isRejected ? 'rejected' : 'unknown_response',\n    approved_at: new Date().toISOString(),\n    approved_by: 'manual_review',\n    approval_action: action,\n    _summary_status_label: isApproved ? '✅ Approved' : isRejected ? '❌ Rejected' : '❓ Unknown Response'\n  }\n}];"
+      }
+    },
+
+    {
+      "id": "a1000000-0000-0000-0000-000000000017",
+      "name": "⏰ Code — Handle Approval Timeout",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [3620, 260],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Called when 48h wait expires without a response\nreturn [{\n  json: {\n    ...$json,\n    status: 'approval_timeout',\n    approved_at: new Date().toISOString(),\n    approved_by: 'timeout_handler',\n    approval_action: 'timeout',\n    _summary_status_label: '⏰ Approval Timeout (48h exceeded)'\n  }\n}];"
+      }
+    },
+
+    {
+      "id": "a1000000-0000-0000-0000-000000000018",
+      "name": "✅ Code — Mark as Auto-Approved",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2840, 480],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Low-value invoices (≤$500) with high confidence (≥0.85) are auto-approved\nreturn [{\n  json: {\n    ...$json,\n    status: 'auto_approved',\n    approved_at: new Date().toISOString(),\n    approved_by: 'system',\n    approval_action: 'auto',\n    _summary_status_label: '🤖 Auto-Approved'\n  }\n}];"
+      }
+    },
+
+    {
+      "id": "a1000000-0000-0000-0000-000000000019",
+      "name": "📊 Sheets — Update Invoice Status",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [3880, 320],
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": { "__rl": true, "mode": "id", "value": "SPREADSHEET_ID_PLACEHOLDER" },
+        "sheetName": { "__rl": true, "mode": "name", "value": "Invoice Log" },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "status": "={{ $json.status }}",
+            "approved_at": "={{ $json.approved_at }}",
+            "approved_by": "={{ $json.approved_by }}",
+            "gmail_message_id": "={{ $json.gmail_message_id }}"
+          },
+          "matchingColumns": ["gmail_message_id"],
+          "schema": []
+        },
+        "options": {}
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": { "id": "GOOGLE_SHEETS_CRED_PLACEHOLDER", "name": "Google Sheets account" }
+      }
+    },
+
+    {
+      "id": "a1000000-0000-0000-0000-000000000020",
+      "name": "📨 Gmail — Send Processing Summary",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [4140, 320],
+      "parameters": {
+        "sendTo": "ezrakewa3@gmail.com",
+        "subject": "={{ '✅ Invoice Processed — ' + ($json.vendor_name || 'Unknown Vendor') + ' ' + ($json.invoice_number || '') }}",
+        "message": "={{ '<div style=\"font-family:Arial,sans-serif;max-width:600px;margin:0 auto;padding:20px;\">' + '<div style=\"background:linear-gradient(135deg,#1565c0,#0d47a1);padding:20px;border-radius:8px 8px 0 0;color:white;\">' + '<h2 style=\"margin:0;\">📄 Invoice Processing Summary</h2>' + '</div>' + '<div style=\"background:#fff;border:1px solid #e0e0e0;border-radius:0 0 8px 8px;padding:20px;\">' + '<p style=\"margin:0 0 4px;\"><strong>Status:</strong> ' + $json._summary_status_label + '</p>' + '<p style=\"margin:4px 0;\"><strong>Vendor:</strong> ' + ($json.vendor_name || '—') + '</p>' + '<p style=\"margin:4px 0;\"><strong>Invoice #:</strong> ' + ($json.invoice_number || '—') + '</p>' + '<p style=\"margin:4px 0;\"><strong>Amount:</strong> ' + ($json.total_amount || '—') + ' ' + $json.currency + '</p>' + '<p style=\"margin:4px 0;\"><strong>Due Date:</strong> ' + ($json.due_date || '—') + ($json.is_overdue ? ' ⚠️ OVERDUE' : '') + '</p>' + '<p style=\"margin:4px 0;\"><strong>AI Confidence:</strong> ' + (parseFloat($json.confidence_score || 0) * 100).toFixed(0) + '%</p>' + ($json.review_reason ? '<p style=\"margin:4px 0;\"><strong>Review Reason:</strong> ' + $json.review_reason + '</p>' : '') + '<p style=\"margin:4px 0;\"><strong>Processed At:</strong> ' + ($json.approved_at || $json.processed_at || '—') + '</p>' + '</div></div>' }}",
+        "emailType": "html",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "credentials": {
+        "gmailOAuth2": { "id": "kyFsafcTeiRoFkw0", "name": "Gmail account" }
+      }
+    },
+
+    {
+      "id": "b1000000-0000-0000-0000-000000000001",
+      "name": "Sticky Note — Section 1: Trigger",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [120, 120],
+      "parameters": {
+        "content": "## 📬 SECTION 1 — EMAIL TRIGGER\nPolls Gmail every **5 minutes** for emails matching:\n`(invoice OR bill OR INV-) has:attachment`\n\nDownloads all attachments for further processing.",
+        "height": 160,
+        "width": 300,
+        "color": 7
+      }
+    },
+
+    {
+      "id": "b1000000-0000-0000-0000-000000000002",
+      "name": "Sticky Note — Section 2: Filter",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [440, 120],
+      "parameters": {
+        "content": "## 🔍 SECTION 2 — FILTER\nOnly processes emails with **PDF** or **image** (JPG/PNG) attachments.\n\n**False branch** → logs a skip row to Sheets and stops.\n**True branch** → continues to extraction.",
+        "height": 160,
+        "width": 300,
+        "color": 4
+      }
+    },
+
+    {
+      "id": "b1000000-0000-0000-0000-000000000003",
+      "name": "Sticky Note — Section 3: Extract",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [700, 100],
+      "parameters": {
+        "content": "## 📄 SECTION 3 — EXTRACT & CONVERT\n**PDF path**: Extracts text using extractFromFile node.\n**Image path**: Passes raw base64 to Claude Vision.\n\nBoth paths build a structured Anthropic API request JSON.",
+        "height": 160,
+        "width": 640,
+        "color": 5
+      }
+    },
+
+    {
+      "id": "b1000000-0000-0000-0000-000000000004",
+      "name": "Sticky Note — Section 4: Claude AI",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [1700, 100],
+      "parameters": {
+        "content": "## 🤖 SECTION 4 — AI EXTRACTION\nCalls **Claude claude-sonnet-4-6** via Anthropic API.\n\nExtracts: invoice_number, vendor, dates, amounts, line items, currency, payment terms.\n\n**Confidence < 0.85** → always triggers human review.\n**Total > $500** → always triggers human review.",
+        "height": 180,
+        "width": 640,
+        "color": 6
+      }
+    },
+
+    {
+      "id": "b1000000-0000-0000-0000-000000000005",
+      "name": "Sticky Note — Section 5: Log",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [2240, 100],
+      "parameters": {
+        "content": "## 📊 SECTION 5 — LOG & ROUTE\nWrites to **Google Sheets → Invoice Log** tab.\nUses `appendOrUpdate` matching on `gmail_message_id` for **idempotency** — re-processing same email updates, not duplicates.\n\nRoutes based on `needs_review` flag.",
+        "height": 180,
+        "width": 620,
+        "color": 3
+      }
+    },
+
+    {
+      "id": "b1000000-0000-0000-0000-000000000006",
+      "name": "Sticky Note — Section 6: Approval",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [2740, 0],
+      "parameters": {
+        "content": "## ✅ SECTION 6 — APPROVAL FLOW\n**Needs Review path**: Sends HTML approval email with ✅ APPROVE / ❌ REJECT buttons, then waits up to **48 hours** for response.\n\n**Timeout** → marks as `approval_timeout` and notifies.\n**Auto-Approve path**: Sets status to `auto_approved` immediately.",
+        "height": 180,
+        "width": 920,
+        "color": 2
+      }
+    },
+
+    {
+      "id": "b1000000-0000-0000-0000-000000000007",
+      "name": "Sticky Note — Section 7: Update & Notify",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [3800, 100],
+      "parameters": {
+        "content": "## 📨 SECTION 7 — UPDATE & NOTIFY\nUpdates the Sheets row with final status, approval timestamp, and approver.\n\nSends a **summary email** with all extracted details, final status, and any flags.",
+        "height": 160,
+        "width": 620,
+        "color": 7
+      }
+    }
+  ],
+
+  "connections": {
+    "📧 Gmail — Watch for Invoice Emails": {
+      "main": [[{ "node": "🔎 IF — Valid PDF or Image Attachment?", "type": "main", "index": 0 }]]
+    },
+    "🔎 IF — Valid PDF or Image Attachment?": {
+      "main": [
+        [{ "node": "📎 Code — Extract First Valid Attachment", "type": "main", "index": 0 }],
+        [{ "node": "📋 Sheets — Log Skipped Email", "type": "main", "index": 0 }]
+      ]
+    },
+    "📎 Code — Extract First Valid Attachment": {
+      "main": [[{ "node": "📂 Switch — PDF or Image File?", "type": "main", "index": 0 }]]
+    },
+    "📂 Switch — PDF or Image File?": {
+      "main": [
+        [{ "node": "📄 Extract Text from PDF", "type": "main", "index": 0 }],
+        [{ "node": "🖼️ Code — Build Claude Vision Request", "type": "main", "index": 0 }]
+      ]
+    },
+    "📄 Extract Text from PDF": {
+      "main": [[{ "node": "📝 Code — Build Claude Text Request", "type": "main", "index": 0 }]]
+    },
+    "📝 Code — Build Claude Text Request": {
+      "main": [[{ "node": "🤖 Claude API — Extract Invoice Data", "type": "main", "index": 0 }]]
+    },
+    "🖼️ Code — Build Claude Vision Request": {
+      "main": [[{ "node": "🤖 Claude API — Extract Invoice Data", "type": "main", "index": 0 }]]
+    },
+    "🤖 Claude API — Extract Invoice Data": {
+      "main": [[{ "node": "⚙️ Code — Parse Claude Response & Calculate Flags", "type": "main", "index": 0 }]]
+    },
+    "⚙️ Code — Parse Claude Response & Calculate Flags": {
+      "main": [[{ "node": "📊 Sheets — Append Invoice to Log", "type": "main", "index": 0 }]]
+    },
+    "📊 Sheets — Append Invoice to Log": {
+      "main": [[{ "node": "🔀 Switch — Needs Human Review?", "type": "main", "index": 0 }]]
+    },
+    "🔀 Switch — Needs Human Review?": {
+      "main": [
+        [{ "node": "📧 Code — Prepare Approval Email Content", "type": "main", "index": 0 }],
+        [{ "node": "✅ Code — Mark as Auto-Approved", "type": "main", "index": 0 }]
+      ]
+    },
+    "📧 Code — Prepare Approval Email Content": {
+      "main": [[{ "node": "⚠️ Gmail — Send Approval Request", "type": "main", "index": 0 }]]
+    },
+    "⚠️ Gmail — Send Approval Request": {
+      "main": [[{ "node": "⏳ Wait — 48h for Approval Response", "type": "main", "index": 0 }]]
+    },
+    "⏳ Wait — 48h for Approval Response": {
+      "main": [
+        [{ "node": "✅ Code — Handle Approval Response", "type": "main", "index": 0 }],
+        [{ "node": "⏰ Code — Handle Approval Timeout", "type": "main", "index": 0 }]
+      ]
+    },
+    "✅ Code — Handle Approval Response": {
+      "main": [[{ "node": "📊 Sheets — Update Invoice Status", "type": "main", "index": 0 }]]
+    },
+    "⏰ Code — Handle Approval Timeout": {
+      "main": [[{ "node": "📊 Sheets — Update Invoice Status", "type": "main", "index": 0 }]]
+    },
+    "✅ Code — Mark as Auto-Approved": {
+      "main": [[{ "node": "📊 Sheets — Update Invoice Status", "type": "main", "index": 0 }]]
+    },
+    "📊 Sheets — Update Invoice Status": {
+      "main": [[{ "node": "📨 Gmail — Send Processing Summary", "type": "main", "index": 0 }]]
+    }
+  },
+
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": ""
+  },
+
+  "tags": []
+}

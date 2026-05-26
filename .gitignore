@@ -1,0 +1,19 @@
+# ─── Secrets & credentials ─────────────────────────────────────────────────
+# Contains your n8n API key — NEVER commit this
+.mcp.json
+
+# ─── Claude Code local settings ─────────────────────────────────────────────
+.claude/
+
+# ─── OS / editor ────────────────────────────────────────────────────────────
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*.swo
+.vscode/
+.idea/
+
+# ─── Node / npm (if you add tooling later) ──────────────────────────────────
+node_modules/
+npm-debug.log*
